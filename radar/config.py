@@ -170,7 +170,11 @@ STREAMS: list[Stream] = [
     # --- 1. Keyword / term searches (a precise phrase in the title/abstract) -
     Stream(key="conceptual_modelling", label="Conceptual modelling (keyword)",
            search="conceptual modeling",
-           require=["conceptual model", "conceptual modeling", "conceptual modelling"]),
+           # Require the gerund (the field/activity), NOT the bare noun "conceptual
+           # model". OpenAlex stems "modeling"->"model", so the search alone floods
+           # with empirical papers that merely say "we propose a conceptual model".
+           # The field term "conceptual modeling/modelling" keeps the methodology work.
+           require=["conceptual modeling", "conceptual modelling"]),
     Stream(key="cognitive_warfare", label="Cognitive warfare (keyword)",
            search="cognitive warfare"),
     Stream(key="disinformation", label="Disinformation (keyword)",
