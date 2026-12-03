@@ -197,7 +197,9 @@ def _cited_rows(papers: list[Paper], rising: bool) -> list[str]:
     return rows
 
 
-def build_reading_list() -> str:
+def build_reading_list() -> tuple[str, list[Paper]]:
+    """Render the most-cited reading list and return (markdown, papers), where
+    `papers` is every canon/rising work (deduped) so a caller can download them."""
     lines = [
         f"# Research Radar — Reading list (most-cited) — {date.today().isoformat()}",
         "",
@@ -205,6 +207,15 @@ def build_reading_list() -> str:
         f"**Rising** = last {config.RISING_SINCE_YEARS} years by citations/year.",
         "",
     ]
+    collected: list[Paper] = []
+    seen_ids: set[str] = set()
+
+    def _collect(ps: list[Paper]) -> None:
+        for p in ps:
+            if p.short_id not in seen_ids:
+                seen_ids.add(p.short_id)
+                collected.append(p)
+
     for tid in config.CANON_TOPIC_IDS:
         name = config.TOPICS.get(tid, tid)
         stream = config.Stream(key=f"topic_{tid}", label=name, filter=f"topics.id:{tid}")
@@ -218,6 +229,7 @@ def build_reading_list() -> str:
             canon = []
         if canon:
             lines += ["### \U0001F3DB️ All-time canon", "", *_cited_rows(canon, False), ""]
+            _collect(canon)
 
         try:
             pool = fetch_stream(stream, config.RISING_SINCE_YEARS * 365,
@@ -230,14 +242,17 @@ def build_reading_list() -> str:
             rising = pool[:config.RISING_PER_TOPIC]
             lines += [f"### \U0001F4C8 Rising (last {config.RISING_SINCE_YEARS} years)",
                       "", *_cited_rows(rising, True), ""]
+            _collect(rising)
 
         lines += ["---", ""]
-    return "\n".join(lines)
+    return "\n".join(lines), collected
 
 
-def canon_run() -> Path:
+def canon_run() -> tuple[Path, list[Paper]]:
+    """Write the reading list; return (path, papers) so --download can fetch them."""
+    markdown, papers = build_reading_list()
     READING_OUT.parent.mkdir(parents=True, exist_ok=True)
-    READING_OUT.write_text(build_reading_list(), encoding="utf-8")
+    READING_OUT.write_text(markdown, encoding="utf-8")
     print(f"[radar] reading list written to {config.CANON_OUT} "
           f"({len(config.CANON_TOPIC_IDS)} topic(s))")
-    return READING_OUT
+    return READING_OUT, papers

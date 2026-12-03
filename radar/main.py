@@ -72,13 +72,30 @@ def _wanted_pdf(p: Paper) -> bool:
                  or p.stream in config.PREPRINT_STREAMS))
 
 
+def _dl_session() -> requests.Session:
+    sess = requests.Session()
+    sess.headers.update({"User-Agent": "research-radar/0.1 (open-access PDF fetch)"})
+    return sess
+
+
+def _save_pdf(sess: requests.Session, url: str, pdf: Path, link: Path) -> str:
+    """Fetch `url`: write the PDF if it is one, else a .link.txt stub with the url.
+    Returns the saved file's name. Raises on a network/HTTP error (caller handles)."""
+    r = sess.get(url, timeout=60, allow_redirects=True)
+    r.raise_for_status()
+    if r.content[:5] == b"%PDF-" or "application/pdf" in r.headers.get("content-type", "").lower():
+        pdf.write_bytes(r.content)
+        return pdf.name
+    link.write_text(url + "\n", encoding="utf-8")
+    return link.name
+
+
 def download_oa(papers: list[Paper]) -> list[Paper]:
     """Download qualifying open-access PDFs; set `local_path` on each; return them.
     Falls back to a small .link.txt when a URL is a landing page, not a PDF."""
     out_dir = Path(config.DOWNLOAD_DIR)
     out_dir.mkdir(parents=True, exist_ok=True)
-    sess = requests.Session()
-    sess.headers.update({"User-Agent": "research-radar/0.1 (open-access PDF fetch)"})
+    sess = _dl_session()
 
     got: list[Paper] = []
     for p in papers:
@@ -94,18 +111,36 @@ def download_oa(papers: list[Paper]) -> list[Paper]:
             got.append(p)
             continue
         try:
-            r = sess.get(p.pdf_url, timeout=60, allow_redirects=True)
-            r.raise_for_status()
-            if r.content[:5] == b"%PDF-" or "application/pdf" in r.headers.get("content-type", "").lower():
-                pdf.write_bytes(r.content)
-                p.local_path = f"{out_dir.name}/{pdf.name}"
-            else:
-                link = out_dir / f"{stem}.link.txt"
-                link.write_text(p.pdf_url + "\n", encoding="utf-8")
-                p.local_path = f"{out_dir.name}/{link.name}"
+            name = _save_pdf(sess, p.pdf_url, pdf, out_dir / f"{stem}.link.txt")
+            p.local_path = f"{out_dir.name}/{name}"
             got.append(p)
         except Exception as e:  # best-effort — one failure shouldn't stop others
             print(f"[download] {p.short_id} failed: {e}")
+    return got
+
+
+def download_canon(papers: list[Paper]) -> list[Paper]:
+    """Download the reading-list (canon/rising) PDFs into papers/canon/. These are
+    chosen by citation rank, not score, so there is no score gate — just open
+    access. Named by citation count so the file list reflects the ranking."""
+    out_dir = Path(config.DOWNLOAD_DIR) / "canon"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sess = _dl_session()
+
+    got: list[Paper] = []
+    for p in papers:
+        if not p.is_oa or not p.pdf_url:
+            continue
+        stem = f"{p.date}__cited{p.cited_by_count}__{_safe(p.title)}__{p.short_id}"
+        pdf = out_dir / f"{stem}.pdf"
+        if pdf.exists():
+            got.append(p)
+            continue
+        try:
+            _save_pdf(sess, p.pdf_url, pdf, out_dir / f"{stem}.link.txt")
+            got.append(p)
+        except Exception as e:  # best-effort — one failure shouldn't stop others
+            print(f"[canon] {p.short_id} failed: {e}")
     return got
 
 
@@ -193,10 +228,15 @@ def main() -> None:
     ap.add_argument("--download", action="store_true",
                     help="save open-access PDFs of top-scoring papers to papers/")
     ap.add_argument("--canon", action="store_true",
-                    help="build the most-cited reading list (state/reading_list.md) and exit")
+                    help="build the most-cited reading list (state/reading_list.md) and exit; "
+                         "add --download to also save those PDFs to papers/canon/")
     args = ap.parse_args()
     if args.canon:
-        report.canon_run()
+        _, papers = report.canon_run()
+        if args.download:
+            got = download_canon(papers)
+            print(f"[radar] downloaded {len(got)} canon PDF(s)/stub(s) "
+                  f"to {config.DOWNLOAD_DIR}/canon/")
         return
     run(dry_run=args.dry_run, download=args.download)
 
